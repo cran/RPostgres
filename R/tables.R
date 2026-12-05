@@ -1,43 +1,59 @@
 #' Convenience functions for reading/writing DBMS tables
 #'
-#' @description [dbWriteTable()] executes several SQL statements that
-#' create/overwrite a table and fill it with values.
-#' \pkg{RPostgres} does not use parameterised queries to insert rows because
-#' benchmarks revealed that this was considerably slower than using a single
-#' SQL string.
+#' @description [dbWriteTable()] executes several SQL statements that create/overwrite a table and fill it with values.
+#' \pkg{RPostgres} does not use parameterized queries to insert rows
+#' because benchmarks revealed that this was considerably slower than using a single SQL string.
 #'
 #' @section Schemas, catalogs, tablespaces:
 #' Pass an identifier created with [Id()] as the `name` argument
 #' to specify the schema or catalog, e.g.
 #' `name = Id(catalog = "my_catalog", schema = "my_schema", table = "my_table")` .
+#' To list the tables in one schema, call [dbListObjects()] with `prefix = Id(schema = "my_schema")`,
+#' and check for one table with `dbExistsTable(conn, Id(schema = "my_schema", table = "my_table"))`.
+#'
+#' [dbListTables()] lists the tables in all schemas on the search path (except `pg_catalog`), including temporary tables,
+#' and unqualified table names are looked up there.
+#' To change the search path of a connection,
+#' pass the libpq parameter `options` to [dbConnect()], e.g. `options = "-c search_path=my_schema,public"`.
+#' This replaces the default search path, so list `public` too to keep seeing the tables there.
+#' A schema that does not exist is skipped silently.
+#' A schema name that needs quoting goes in double quotes,
+#' as [dbQuoteIdentifier()] returns it, with any space escaped by a backslash.
+#' Servers that reject the libpq `options` parameter (for example some connection poolers)
+#' need `dbExecute(conn, "SET search_path TO my_schema, public")` on the open connection instead.
+#' The examples below show both ways to list the tables in a schema.
+#'
 #' To specify the tablespace, use
 #' `dbExecute(conn, "SET default_tablespace TO my_tablespace")`
 #' before creating the table.
 #'
-#' @param conn a [PqConnection-class] object, produced by
-#'   [DBI::dbConnect()]
-#' @param name a character string specifying a table name. Names will be
-#'   automatically quoted so you can use any sequence of characters, not
-#'   just any valid bare table name.
+#' @param conn a [PqConnection-class] object, produced by [DBI::dbConnect()]
+#' @param name a character string specifying a table name.
+#'   Names will be automatically quoted so you can use any sequence of characters, not just any valid bare table name.
 #'   Alternatively, pass a name quoted with [dbQuoteIdentifier()],
 #'   an [Id()] object, or a string escaped with [SQL()].
 #' @param value A data.frame to write to the database.
 #' @inheritParams DBI::sqlCreateTable
-#' @param overwrite a logical specifying whether to overwrite an existing table
-#'   or not. Its default is `FALSE`.
-#' @param append a logical specifying whether to append to an existing table
-#'   in the DBMS. Its default is `FALSE`.
-#' @param field.types character vector of named SQL field types where
-#'   the names are the names of new table's columns.
+#' @param overwrite a logical specifying whether to overwrite an existing table or not.
+#'   Its default is `FALSE`.
+#' @param append a logical specifying whether to append to an existing table in the DBMS.
+#'   Its default is `FALSE`.
+#' @param field.types character vector of named SQL field types where the names are the names of new table's columns.
 #'   If missing, types are inferred with [DBI::dbDataType()]).
 #'   The types can only be specified with `append = FALSE`.
-#' @param copy If `TRUE`, serializes the data frame to a single string
-#'   and uses `COPY name FROM stdin`. This is fast, but not supported by
-#'   all postgres servers (e.g. Amazon's Redshift). If `FALSE`, generates
-#'   a single SQL string. This is slower, but always supported.
-#'   The default maps to `TRUE` on connections established via [Postgres()]
-#'   and to `FALSE` on connections established via [Redshift()].
+#' @param copy If `TRUE`, serializes the data frame to a single string and uses `COPY name FROM stdin`.
+#'   This is fast, but not supported by all postgres servers (e.g. Amazon's Redshift).
+#'   If `FALSE`, generates a single SQL string.
+#'   This is slower, but always supported.
+#'   The default maps to `TRUE` on connections established via [Postgres()] and to `FALSE` on connections established via [Redshift()].
 #'
+#' @return `dbAppendTable()` returns the number of rows appended.
+#'   `dbExistsTable()` returns a scalar logical.
+#'   `dbListFields()` and `dbListTables()` return a character vector.
+#'   `dbListObjects()` returns a data frame with the columns `table` and `is_prefix`.
+#'   `dbReadTable()` returns a data frame.
+#'   `dbRemoveTable()` and `dbWriteTable()` return `TRUE`, invisibly.
+#'   `sqlData()` returns the data frame with every column quoted for SQL.
 #' @examplesIf postgresHasDefault()
 #' library(DBI)
 #' con <- dbConnect(RPostgres::Postgres())
@@ -51,6 +67,27 @@
 #' # A zero row data frame just creates a table definition.
 #' dbWriteTable(con, "mtcars2", mtcars[0, ], temporary = TRUE)
 #' dbReadTable(con, "mtcars2")
+#'
+#' # A schema with a unique name, removed at the end
+#' schema <- basename(tempfile("rpostgres_example_"))
+#' dbExecute(con, paste0("CREATE SCHEMA ", dbQuoteIdentifier(con, schema)))
+#' table <- Id(schema = schema, table = "iris")
+#' dbWriteTable(con, table, iris[1:3, ])
+#'
+#' # List the tables in the schema, or check for one
+#' dbListObjects(con, Id(schema = schema))
+#' dbExistsTable(con, table)
+#'
+#' # Put the schema on the search path, keeping public
+#' con2 <- dbConnect(
+#'   RPostgres::Postgres(),
+#'   options = paste0("-c search_path=", dbQuoteIdentifier(con, schema), ",public")
+#' )
+#' dbListTables(con2)
+#' dbDisconnect(con2)
+#'
+#' dbRemoveTable(con, table)
+#' dbExecute(con, paste0("DROP SCHEMA ", dbQuoteIdentifier(con, schema)))
 #'
 #' dbDisconnect(con)
 #' @name postgres-tables
@@ -100,7 +137,14 @@ format_keep_na <- function(x, ...) {
   ret
 }
 
-db_append_table <- function(conn, name, value, copy, warn) {
+db_append_table <- function(
+  conn,
+  name,
+  value,
+  copy,
+  warn,
+  call = dbi_call(parent.frame())
+) {
   value <- factor_to_string(value, warn = warn)
 
   if (is.null(copy)) {
@@ -119,7 +163,7 @@ db_append_table <- function(conn, name, value, copy, warn) {
       ")",
       " FROM STDIN"
     )
-    connection_copy_data(conn@ptr, sql, value)
+    rethrow(connection_copy_data(conn@ptr, sql, value), call = call)
   } else {
     sql <- sqlAppendTable(conn, name, value, row.names = FALSE)
     dbExecute(conn, sql)
@@ -204,8 +248,8 @@ list_fields <- function(conn, id) {
 
     # or we have to look the table up in the schemas on the search path
   } else if (is_redshift) {
-    # A variant of the Postgres version that uses CTEs and generate_series()
-    # instead of generate_subscripts(), the latter is not supported on Redshift
+    # A variant of the Postgres version that uses CTEs and generate_series() instead of generate_subscripts(),
+    # the latter is not supported on Redshift
     query <- paste0(
       "(WITH ",
       " n_schemas AS (",
@@ -221,8 +265,7 @@ list_fields <- function(conn, id) {
     )
     only_first <- FALSE
   } else {
-    # Get `current_schemas()` in search_path order
-    # so $user and temp tables take precedence over the public schema (by default)
+    # Get `current_schemas()` in search_path order so $user and temp tables take precedence over the public schema (by default)
     # https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH
     # https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-SEARCH-PATH
     # How to unnest `current_schemas(true)` array with element number (works since v9.4):

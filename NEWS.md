@@ -1,4 +1,66 @@
-<!-- NEWS.md is maintained by https://fledge.cynkra.com, contributors should not edit this file -->
+# RPostgres 1.5.0 (2026-12-04)
+
+## Breaking changes
+
+- Errors reported by the server are now classed rlang errors that carry the SQLSTATE and the other libpq diagnostic fields (`detail`, `hint`, `position`, `internal_query`, `context`, `schema`, `table`, `column`, `constraint`, ...), see `?"RPostgres-conditions"` (@schochastics, #581, #666, #671).
+  The message is formatted as rlang bullets instead of libpq's `ERROR:`/`DETAIL:`/`LINE n:` text, and also shows the internal query of dynamic SQL, so code that matches the old message text must be updated.
+  Errors detected by libpq itself, such as a lost connection, an interrupted query or a failed `select()` on the socket, are also `RPostgres_error` conditions, without a SQLSTATE; errors from `dbConnect()` stay ordinary errors.
+  A warning raised during the failing call, such as a failed `PQcancel()`, is no longer signaled but carried in the error's `warnings` field.
+  Match the class instead:
+
+  ```r
+  tryCatch(
+    dbExecute(con, "INSERT INTO t (id) VALUES (1)"),
+    RPostgres_error_23505 = function(e) {
+      message("Duplicate key in ", e$table, ": ", e$detail)
+    }
+  )
+  ```
+
+- Dates and timestamps are parsed with bounds checks (#660).
+  `infinity` and `-infinity` now become `Inf` and `-Inf`, BC dates give astronomical years (1 BC is year 0), and years beyond 9999 are read correctly, where these values previously came back as garbage.
+  Offsets from UTC with seconds, as PostgreSQL emits for local mean time, are honored.
+  A value in any other unexpected shape gives `NA`.
+
+## Features
+
+- RPostgres reexports the Arrow generics from DBI, so they work without attaching DBI (#634):
+
+  ```r
+  con <- DBI::dbConnect(RPostgres::Postgres())
+  RPostgres::dbGetQueryArrow(con, "SELECT 1 AS a")
+  ```
+
+- `dbGetQueryArrow()` and `dbSendQueryArrow()` accept a nanoarrow stream in `params`, which is bound with `dbBindArrow()`; if binding `params` fails, `dbSendQuery()` clears the new result instead of leaving an open result set behind (#662).
+  Parameters are matched to `$1`, `$2`, ... by position, so the error for a stream with named columns now explains how to bind it (#658):
+
+  ```r
+  params <- nanoarrow::as_nanoarrow_array_stream(unname(data.frame(1L, "a")))
+  dbGetQueryArrow(con, "SELECT $1::int AS x, $2::text AS y", params = params)
+  ```
+
+- Prepared queries take their column names and types from the executed statement instead of enforcing those reported by the prepare step, also for empty results, for compatibility with pg_duckdb (@toppyy, #539, #676).
+
+- RPostgres requires DBI 1.4.0 or later.
+
+## Bug fixes
+
+- Column names, file names and server messages are no longer interpreted as a printf format in errors and warnings (#665).
+
+- Warnings raised while a result or connection is in use are signaled only after the C++ code is done with it, so a calling handler can no longer free the result or close the connection under it (#669).
+
+- Windows builds with Rtools use the vendored Boost headers (#656).
+
+- `postgresHasDefault()` and `postgresDefault()` remember a failed connection for 60 seconds outside an interactive session, unless `RPOSTGRES_REQUIRE_SERVER` is `"true"`, so that checks without a server no longer try to connect for every test, example and vignette chunk, which made the checks on Windows very slow (#691).
+
+## Documentation
+
+- Explain the default socket directory of `dbConnect()` and how to override it with `host` or `PGHOST` (#673).
+
+- Show how to find tables in a non-default schema (@LeonidasZhak, #583, #675).
+
+- Correct the README's design notes on connections and results (#607, #672), and use `pak::pak()` for the development install (#602).
+
 
 # RPostgres 1.4.10 (2026-02-15)
 
@@ -142,7 +204,7 @@
 
 ## Features
 
-- `dbWriteTable()` uses savepoints for its transactions, even if an external transaction is open. This does not affect Redshift, because savepoints are not supproted there (#342).
+- `dbWriteTable()` uses savepoints for its transactions, even if an external transaction is open. This does not affect Redshift, because savepoints are not supported there (#342).
 - With `dbConnect(check_interrupts = TRUE)`, interrupting a query now gives a dedicated error message. Very short-running queries no longer take one second to complete (#344).
 
 ## Bug fixes
